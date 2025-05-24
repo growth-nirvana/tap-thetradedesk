@@ -80,6 +80,7 @@ class ReportSchedulesStream(TheTradeDeskStream):
     path = "/myreports/reportschedule/query"
     primary_keys: t.ClassVar[list[str]] = ["ReportScheduleId"]
     replication_key = None
+    http_method = "POST"  # Specify POST as the HTTP method
     schema = th.PropertiesList(
         th.Property("ReportScheduleId", th.IntegerType),
         th.Property("ReportScheduleName", th.StringType),
@@ -99,17 +100,36 @@ class ReportSchedulesStream(TheTradeDeskStream):
         th.Property("ReportScheduleMinute", th.IntegerType),
     ).to_dict()
 
-    def get_url_params(
+    def prepare_request_payload(
         self,
         context: dict | None,
         next_page_token: t.Any | None,
     ) -> dict[str, t.Any]:
-        """Get URL query parameters."""
-        params = {
+        """Prepare the data payload for the REST API request.
+
+        Args:
+            context: The stream context.
+            next_page_token: The next page index or value.
+
+        Returns:
+            A dictionary with the JSON body for a POST requests.
+        """
+        # Split comma-separated advertiser IDs
+        advertiser_ids = [aid.strip() for aid in self.config["advertiser_ids"].split(",") if aid.strip()]
+        
+        payload = {
+            "AdvertiserIds": advertiser_ids,
             "PageSize": 100,
             "PageStartIndex": next_page_token or 0,
         }
-        return params
+        
+        # Split comma-separated report schedule IDs if present
+        if self.config.get("report_schedule_ids"):
+            report_schedule_ids = [sid.strip() for sid in self.config["report_schedule_ids"].split(",") if sid.strip()]
+            if report_schedule_ids:
+                payload["ReportScheduleIds"] = report_schedule_ids
+                
+        return payload
 
     def get_next_page_token(
         self,
@@ -171,6 +191,9 @@ class ReportExecutionsStream(TheTradeDeskStream):
         Returns:
             A dictionary with the JSON body for a POST requests.
         """
+        # Get the last synced timestamp from state
+        last_synced = self.get_starting_timestamp(context)
+        
         # Split comma-separated advertiser IDs
         advertiser_ids = [aid.strip() for aid in self.config["advertiser_ids"].split(",") if aid.strip()]
         
@@ -178,7 +201,17 @@ class ReportExecutionsStream(TheTradeDeskStream):
             "AdvertiserIds": advertiser_ids,
             "PageSize": 100,
             "PageStartIndex": next_page_token or 0,
+            "SortFields": [
+                {
+                    "FieldId": "LastStatusChangeUTC",
+                    "Ascending": False
+                }
+            ]
         }
+        
+        # Add date filtering if we have a last synced timestamp
+        if last_synced:
+            payload["ExecutionSpansStartDate"] = last_synced.isoformat()
         
         # Split comma-separated report schedule IDs if present
         if self.config.get("report_schedule_ids"):
@@ -230,30 +263,99 @@ class ReportExecutionsStream(TheTradeDeskStream):
 
 
 class ReportDataStream(TheTradeDeskStream):
-    """Report Data stream that downloads and parses CSV reports."""
+    """Base class for report data streams."""
 
-    name = "report_data"
     path = None  # This stream doesn't use a direct API endpoint
     primary_keys: t.ClassVar[list[str]] = ["ReportExecutionId", "RowNumber"]
     replication_key = "LastStateChangeUTC"
     
-    # Schema will be dynamically generated based on the CSV headers
+    # Base schema with required fields
     schema = th.PropertiesList(
         th.Property("ReportExecutionId", th.IntegerType),
         th.Property("ReportScheduleId", th.IntegerType),
         th.Property("ReportScheduleName", th.StringType),
         th.Property("LastStateChangeUTC", th.DateTimeType),
         th.Property("RowNumber", th.IntegerType),
-        # Additional fields will be added dynamically based on CSV headers
     ).to_dict()
 
-    def clean_report_name(self, name: str) -> str:
-        """Clean the report name by removing special characters and normalizing spaces."""
-        # Replace special characters with spaces
-        cleaned = re.sub(r'[|]', ' ', name)
-        # Remove all spaces
-        cleaned = re.sub(r'\s+', '', cleaned)
-        return cleaned.strip()
+    def __init__(self, tap, report_schedule_id: int, report_schedule_name: str):
+        """Initialize the stream.
+
+        Args:
+            tap: The tap instance.
+            report_schedule_id: The ID of the report schedule.
+            report_schedule_name: The name of the report schedule.
+        """
+        self.report_schedule_id = report_schedule_id
+        self.report_schedule_name = report_schedule_name
+        self.name = f"report_data_{self.clean_stream_name(report_schedule_name)}"
+        super().__init__(tap)
+        self._discovered_schema = None
+
+    def get_schema(self) -> dict:
+        """Get the schema for this stream.
+
+        Returns:
+            The schema for this stream.
+        """
+        if self._discovered_schema is None:
+            # Get a sample record to determine the schema
+            executions_stream = ReportExecutionsStream(self._tap)
+            for execution in executions_stream.get_records(None):
+                if (execution["ReportExecutionState"] != "Complete" or 
+                    execution["ReportScheduleId"] != self.report_schedule_id):
+                    continue
+
+                # Get the download URL
+                for delivery in execution.get("ReportDeliveries", []):
+                    download_url = delivery.get("DownloadURL")
+                    if not download_url:
+                        continue
+
+                    # Download the report using streaming
+                    with requests.get(
+                        download_url,
+                        headers=self.authenticator.auth_headers,
+                        stream=True
+                    ) as response:
+                        if response.status_code != 200:
+                            continue
+
+                        # Read just the header row
+                        csv_reader = csv.DictReader(
+                            (line.decode('utf-8') for line in response.iter_lines() if line)
+                        )
+                        if csv_reader.fieldnames:
+                            # Create a new schema with all fields
+                            properties = {}
+                            
+                            # Add base fields
+                            for field, prop in self.schema["properties"].items():
+                                properties[field] = {
+                                    "type": ["null", prop["type"]],
+                                    "description": f"Base field: {field}"
+                                }
+                            
+                            # Add CSV fields
+                            for field in csv_reader.fieldnames:
+                                if field not in properties:
+                                    properties[field] = {
+                                        "type": ["null", "string"],
+                                        "description": f"Field from CSV: {field}"
+                                    }
+                            
+                            self._discovered_schema = {
+                                "type": "object",
+                                "properties": properties,
+                                "additionalProperties": False
+                            }
+                            break
+                    if self._discovered_schema:
+                        break
+                if self._discovered_schema:
+                    break
+
+        return self._discovered_schema or self.schema
 
     def get_records(self, context: dict | None) -> t.Iterable[dict]:
         """Get records from the stream.
@@ -264,10 +366,11 @@ class ReportDataStream(TheTradeDeskStream):
         Yields:
             One item per (possibly processed) record in the API.
         """
-        # Get all report executions
+        # Get all report executions for this schedule
         executions_stream = ReportExecutionsStream(self._tap)
         for execution in executions_stream.get_records(context):
-            if execution["ReportExecutionState"] != "Complete":
+            if (execution["ReportExecutionState"] != "Complete" or 
+                execution["ReportScheduleId"] != self.report_schedule_id):
                 continue
 
             # Get the download URL
@@ -293,36 +396,110 @@ class ReportDataStream(TheTradeDeskStream):
                     csv_reader = csv.DictReader(
                         (line.decode('utf-8') for line in response.iter_lines() if line)
                     )
-                    
-                    # Update schema if needed
-                    if not hasattr(self, '_schema_updated'):
-                        self._update_schema(csv_reader.fieldnames)
-                        self._schema_updated = True
 
                     # Yield each row with metadata
                     for row_num, row in enumerate(csv_reader, 1):
+                        # Convert date fields to ISO format
+                        processed_row = self._process_row(row)
+                        
                         record = {
                             "ReportExecutionId": execution["ReportExecutionId"],
                             "ReportScheduleId": execution["ReportScheduleId"],
                             "ReportScheduleName": execution["ReportScheduleName"],
                             "LastStateChangeUTC": execution["LastStateChangeUTC"],
                             "RowNumber": row_num,
-                            **row
+                            **processed_row
                         }
                         yield record
 
-    def _update_schema(self, fieldnames: list[str]) -> None:
-        """Update the schema based on CSV headers.
+    def _process_row(self, row: dict) -> dict:
+        """Process a row of data, converting dates and handling special cases.
 
         Args:
-            fieldnames: List of field names from the CSV header.
+            row: The raw row data from the CSV.
+
+        Returns:
+            Processed row data.
         """
-        properties = self.schema["properties"].copy()
+        processed = {}
+        for key, value in row.items():
+            if not value:  # Skip empty values
+                continue
+                
+            # Try to detect and convert dates
+            if self._looks_like_date(value):
+                try:
+                    # Try different date formats
+                    for fmt in ['%m/%d/%Y', '%Y-%m-%d', '%d/%m/%Y']:
+                        try:
+                            date_obj = datetime.strptime(value, fmt)
+                            processed[key] = date_obj.isoformat()
+                            break
+                        except ValueError:
+                            continue
+                except Exception:
+                    processed[key] = value
+            else:
+                processed[key] = value
+                
+        return processed
+
+    def _looks_like_date(self, value: str) -> bool:
+        """Check if a string value looks like a date.
+
+        Args:
+            value: The string value to check.
+
+        Returns:
+            True if the value looks like a date, False otherwise.
+        """
+        # Common date patterns
+        date_patterns = [
+            r'^\d{1,2}/\d{1,2}/\d{4}$',  # MM/DD/YYYY or DD/MM/YYYY
+            r'^\d{4}-\d{2}-\d{2}$',      # YYYY-MM-DD
+        ]
         
-        # Add each CSV column to the schema
-        for field in fieldnames:
-            if field not in properties:
-                # Default to string type for all fields
-                properties[field] = th.Property(field, th.StringType).to_dict()
-        
-        self.schema["properties"] = properties
+        return any(re.match(pattern, value) for pattern in date_patterns)
+
+    @staticmethod
+    def clean_stream_name(name: str) -> str:
+        """Clean the report name to be used as a stream name.
+
+        Args:
+            name: The report schedule name.
+
+        Returns:
+            A clean stream name.
+        """
+        # Replace special characters and spaces with underscores
+        cleaned = re.sub(r'[^a-zA-Z0-9]', '_', name)
+        # Remove multiple underscores
+        cleaned = re.sub(r'_+', '_', cleaned)
+        # Remove leading/trailing underscores
+        cleaned = cleaned.strip('_')
+        # Convert to lowercase
+        return cleaned.lower()
+
+
+def get_report_data_streams(tap) -> list[ReportDataStream]:
+    """Get a list of report data streams for each report schedule.
+
+    Args:
+        tap: The tap instance.
+
+    Returns:
+        A list of ReportDataStream instances, one for each report schedule.
+    """
+    streams = []
+    
+    # Get all report schedules
+    schedules_stream = ReportSchedulesStream(tap)
+    for schedule in schedules_stream.get_records(None):
+        stream = ReportDataStream(
+            tap,
+            schedule["ReportScheduleId"],
+            schedule["ReportScheduleName"]
+        )
+        streams.append(stream)
+    
+    return streams

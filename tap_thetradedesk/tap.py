@@ -65,11 +65,16 @@ class TapTheTradeDesk(Tap):
         Returns:
             A list of discovered streams.
         """
-        return [
+        # Get base streams
+        base_streams = [
             streams.ReportSchedulesStream(self),
             streams.ReportExecutionsStream(self),
-            streams.ReportDataStream(self),
         ]
+        
+        # Get dynamic report data streams
+        report_streams = streams.get_report_data_streams(self)
+        
+        return base_streams + report_streams
 
 
 if __name__ == "__main__":
