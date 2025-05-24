@@ -14,7 +14,13 @@ import re
 
 from singer_sdk import typing as th  # JSON Schema typing helpers
 
-from tap_thetradedesk.client import TheTradeDeskStream
+from tap_thetradedesk.streams import (
+    TheTradeDeskStream,
+    ReportSchedulesStream,
+    ReportExecutionsStream,
+    ReportDataStream,
+    get_report_data_streams,
+)
 
 # TODO: Delete this is if not using json files for schema definition
 SCHEMAS_DIR = resources.files(__package__) / "schemas"
@@ -291,14 +297,15 @@ class ReportDataStream(TheTradeDeskStream):
         self.name = f"report_data_{self.clean_stream_name(report_schedule_name)}"
         super().__init__(tap)
         self._discovered_schema = None
+        self._csv_headers = None
 
-    def get_schema(self) -> dict:
-        """Get the schema for this stream.
+    def _discover_csv_headers(self) -> list[str]:
+        """Discover the CSV headers for this stream.
 
         Returns:
-            The schema for this stream.
+            A list of CSV header names.
         """
-        if self._discovered_schema is None:
+        if self._csv_headers is None:
             # Get a sample record to determine the schema
             executions_stream = ReportExecutionsStream(self._tap)
             for execution in executions_stream.get_records(None):
@@ -326,34 +333,51 @@ class ReportDataStream(TheTradeDeskStream):
                             (line.decode('utf-8') for line in response.iter_lines() if line)
                         )
                         if csv_reader.fieldnames:
-                            # Create a new schema with all fields
-                            properties = {}
-                            
-                            # Add base fields
-                            for field, prop in self.schema["properties"].items():
-                                properties[field] = {
-                                    "type": ["null", prop["type"]],
-                                    "description": f"Base field: {field}"
-                                }
-                            
-                            # Add CSV fields
-                            for field in csv_reader.fieldnames:
-                                if field not in properties:
-                                    properties[field] = {
-                                        "type": ["null", "string"],
-                                        "description": f"Field from CSV: {field}"
-                                    }
-                            
-                            self._discovered_schema = {
-                                "type": "object",
-                                "properties": properties,
-                                "additionalProperties": False
-                            }
+                            self._csv_headers = csv_reader.fieldnames
+                            self.logger.info(f"Discovered CSV headers for stream '{self.name}': {self._csv_headers}")
                             break
-                    if self._discovered_schema:
+                    if self._csv_headers:
                         break
-                if self._discovered_schema:
+                if self._csv_headers:
                     break
+
+        return self._csv_headers or []
+
+    def get_schema(self) -> dict:
+        """Get the schema for this stream.
+
+        Returns:
+            The schema for this stream.
+        """
+        if self._discovered_schema is None:
+            # Get CSV headers
+            csv_headers = self._discover_csv_headers()
+            
+            # Create a new schema with all fields
+            properties = {}
+            
+            # Add base fields
+            for field, prop in self.schema["properties"].items():
+                properties[field] = {
+                    "type": ["null", prop["type"]],
+                    "description": f"Base field: {field}"
+                }
+            
+            # Add CSV fields
+            for field in csv_headers:
+                if field not in properties:
+                    properties[field] = {
+                        "type": ["null", "string"],
+                        "description": f"Field from CSV: {field}"
+                    }
+            
+            self._discovered_schema = {
+                "type": "object",
+                "properties": properties,
+                "additionalProperties": False
+            }
+            
+            self.logger.info(f"Discovered schema for stream '{self.name}': {list(properties.keys())}")
 
         return self._discovered_schema or self.schema
 
@@ -500,6 +524,16 @@ def get_report_data_streams(tap) -> list[ReportDataStream]:
             schedule["ReportScheduleId"],
             schedule["ReportScheduleName"]
         )
+        # Force schema discovery during stream creation
+        stream.get_schema()
         streams.append(stream)
     
     return streams
+
+__all__ = [
+    "TheTradeDeskStream",
+    "ReportSchedulesStream",
+    "ReportExecutionsStream",
+    "ReportDataStream",
+    "get_report_data_streams",
+]

@@ -70,10 +70,14 @@ class TapTheTradeDesk(Tap):
             streams.ReportSchedulesStream(self),
             streams.ReportExecutionsStream(self),
         ]
-        
+
         # Get dynamic report data streams
         report_streams = streams.get_report_data_streams(self)
-        
+
+        # ✅ Force eager schema discovery so dynamic fields are registered in the catalog
+        for stream in report_streams:
+            _ = stream.get_schema()
+
         return base_streams + report_streams
 
 
