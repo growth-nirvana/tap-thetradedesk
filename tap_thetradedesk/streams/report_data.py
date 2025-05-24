@@ -17,16 +17,16 @@ class ReportDataStream(TheTradeDeskStream):
     """Base class for report data streams."""
 
     path = None  # This stream doesn't use a direct API endpoint
-    primary_keys: t.ClassVar[list[str]] = ["ReportExecutionId", "RowNumber"]
-    replication_key = "LastStateChangeUTC"
+    primary_keys: t.ClassVar[list[str]] = ["report_execution_id", "row_number"]
+    replication_key = "last_state_change_utc"
     
     # Base schema with required fields
     _base_schema = th.PropertiesList(
-        th.Property("ReportExecutionId", th.IntegerType),
-        th.Property("ReportScheduleId", th.IntegerType),
-        th.Property("ReportScheduleName", th.StringType),
-        th.Property("LastStateChangeUTC", th.DateTimeType),
-        th.Property("RowNumber", th.IntegerType),
+        th.Property("report_execution_id", th.IntegerType),
+        th.Property("report_schedule_id", th.IntegerType),
+        th.Property("report_schedule_name", th.StringType),
+        th.Property("last_state_change_utc", th.DateTimeType),
+        th.Property("row_number", th.IntegerType),
     ).to_dict()
 
     def __init__(self, tap, report_schedule_id: int, report_schedule_name: str):
@@ -43,6 +43,7 @@ class ReportDataStream(TheTradeDeskStream):
         self.name = f"report_data_{self.clean_stream_name(report_schedule_name)}"
         self._csv_headers = None
         self._discovered_schema = None
+        self._field_name_mapping = {}  # Store original to cleaned field name mapping
         
         # Initialize parent class last
         super().__init__(tap)
@@ -51,7 +52,7 @@ class ReportDataStream(TheTradeDeskStream):
         """Discover the CSV headers for this stream.
 
         Returns:
-            A list of CSV header names.
+            A list of cleaned CSV header names.
         """
         if self._csv_headers is None:
             # Get a sample record to determine the schema
@@ -81,7 +82,12 @@ class ReportDataStream(TheTradeDeskStream):
                             (line.decode('utf-8') for line in response.iter_lines() if line)
                         )
                         if csv_reader.fieldnames:
-                            self._csv_headers = csv_reader.fieldnames
+                            # Create mapping of original to cleaned field names
+                            self._field_name_mapping = {
+                                field: self.clean_field_name(field)
+                                for field in csv_reader.fieldnames
+                            }
+                            self._csv_headers = list(self._field_name_mapping.values())
                             self.logger.info(f"Discovered CSV headers for stream '{self.name}': {self._csv_headers}")
                             break
                     if self._csv_headers:
@@ -99,7 +105,7 @@ class ReportDataStream(TheTradeDeskStream):
             The schema for this stream.
         """
         if self._discovered_schema is None:
-            # Get CSV headers
+            # Get CSV headers (these are already cleaned)
             csv_headers = self._discover_csv_headers()
             
             # Create a new schema with all fields
@@ -121,7 +127,7 @@ class ReportDataStream(TheTradeDeskStream):
                     "description": f"Base field: {field}"
                 }
             
-            # Add CSV fields
+            # Add CSV fields (using cleaned names)
             for field in csv_headers:
                 if field not in properties:
                     properties[field] = {
@@ -196,11 +202,11 @@ class ReportDataStream(TheTradeDeskStream):
                         processed_row = self._process_row(row)
                         
                         record = {
-                            "ReportExecutionId": execution_id,
-                            "ReportScheduleId": execution["ReportScheduleId"],
-                            "ReportScheduleName": execution["ReportScheduleName"],
-                            "LastStateChangeUTC": execution["LastStateChangeUTC"],
-                            "RowNumber": row_num,
+                            "report_execution_id": execution_id,
+                            "report_schedule_id": execution["ReportScheduleId"],
+                            "report_schedule_name": execution["ReportScheduleName"],
+                            "last_state_change_utc": execution["LastStateChangeUTC"],
+                            "row_number": row_num,
                             **processed_row
                         }
                         yield record
@@ -221,18 +227,53 @@ class ReportDataStream(TheTradeDeskStream):
         """
         processed = {}
         for key, value in row.items():
+            # Get the BigQuery-compliant field name
+            clean_key = self._field_name_mapping.get(key, self.clean_field_name(key))
+            
             # Convert date fields to ISO format
             if key.lower().endswith("date") and value:
                 try:
                     # Try to parse the date and convert to ISO format
                     date = datetime.strptime(value, "%Y-%m-%d")
-                    processed[key] = date.isoformat()
+                    processed[clean_key] = date.isoformat()
                 except ValueError:
                     # If parsing fails, keep the original value
-                    processed[key] = value
+                    processed[clean_key] = value
             else:
-                processed[key] = value
+                processed[clean_key] = value
         return processed
+
+    @staticmethod
+    def clean_field_name(name: str) -> str:
+        """Clean a field name to be BigQuery-compliant and snake_case.
+
+        Args:
+            name: The original field name.
+
+        Returns:
+            A BigQuery-compliant field name in snake_case.
+        """
+        # Replace special characters and spaces with underscores
+        cleaned = re.sub(r'[^a-zA-Z0-9]', '_', name)
+        
+        # Remove multiple underscores
+        cleaned = re.sub(r'_+', '_', cleaned)
+        
+        # Remove leading/trailing underscores
+        cleaned = cleaned.strip('_')
+        
+        # Convert to lowercase
+        cleaned = cleaned.lower()
+        
+        # Ensure it starts with a letter
+        if not cleaned or not cleaned[0].isalpha():
+            cleaned = 'f_' + cleaned
+        
+        # Truncate to 300 characters if needed
+        if len(cleaned) > 300:
+            cleaned = cleaned[:300]
+        
+        return cleaned
 
     @staticmethod
     def clean_stream_name(name: str) -> str:
