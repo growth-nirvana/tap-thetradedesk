@@ -217,11 +217,11 @@ class ReportExecutionsStream(TheTradeDeskStream):
         # Process deliveries
         if "ReportDeliveries" in row:
             for delivery in row["ReportDeliveries"]:
-                if "DownloadURLExpirationUTC" in delivery:
+                if "DownloadURLExpirationUTC" in delivery and delivery["DownloadURLExpirationUTC"]:
                     delivery["DownloadURLExpirationUTC"] = datetime.fromisoformat(
                         delivery["DownloadURLExpirationUTC"].replace("Z", "+00:00")
                     )
-                if "DeliveredUTC" in delivery:
+                if "DeliveredUTC" in delivery and delivery["DeliveredUTC"]:
                     delivery["DeliveredUTC"] = datetime.fromisoformat(
                         delivery["DeliveredUTC"].replace("Z", "+00:00")
                     )
