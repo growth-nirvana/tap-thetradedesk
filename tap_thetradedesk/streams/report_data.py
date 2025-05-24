@@ -42,6 +42,7 @@ class ReportDataStream(TheTradeDeskStream):
         self.report_schedule_name = report_schedule_name
         self.name = f"report_data_{self.clean_stream_name(report_schedule_name)}"
         self._csv_headers = None
+        self._discovered_schema = None
         
         # Initialize parent class last
         super().__init__(tap)
@@ -97,45 +98,47 @@ class ReportDataStream(TheTradeDeskStream):
         Returns:
             The schema for this stream.
         """
-        # Get CSV headers
-        csv_headers = self._discover_csv_headers()
-        
-        # Create a new schema with all fields
-        properties = {}
-        
-        # Add base fields
-        for field, prop in self._base_schema["properties"].items():
-            # Get the actual type from the property
-            prop_type = prop["type"]
-            if isinstance(prop_type, list):
-                # If it's already a list, use it
-                type_list = prop_type
-            else:
-                # Otherwise, create a list with null and the type
-                type_list = ["null", prop_type]
+        if self._discovered_schema is None:
+            # Get CSV headers
+            csv_headers = self._discover_csv_headers()
             
-            properties[field] = {
-                "type": type_list,
-                "description": f"Base field: {field}"
-            }
-        
-        # Add CSV fields
-        for field in csv_headers:
-            if field not in properties:
+            # Create a new schema with all fields
+            properties = {}
+            
+            # Add base fields
+            for field, prop in self._base_schema["properties"].items():
+                # Get the actual type from the property
+                prop_type = prop["type"]
+                if isinstance(prop_type, list):
+                    # If it's already a list, use it
+                    type_list = prop_type
+                else:
+                    # Otherwise, create a list with null and the type
+                    type_list = ["null", prop_type]
+                
                 properties[field] = {
-                    "type": ["null", "string"],
-                    "description": f"Field from CSV: {field}"
+                    "type": type_list,
+                    "description": f"Base field: {field}"
                 }
-        
-        # Create the full schema
-        schema = {
-            "type": "object",
-            "properties": properties,
-            "$schema": "http://json-schema.org/draft-07/schema#"
-        }
-        
-        self.logger.info(f"Discovered schema for stream '{self.name}': {list(properties.keys())}")
-        return schema
+            
+            # Add CSV fields
+            for field in csv_headers:
+                if field not in properties:
+                    properties[field] = {
+                        "type": ["null", "string"],
+                        "description": f"Field from CSV: {field}"
+                    }
+            
+            # Create the full schema
+            self._discovered_schema = {
+                "type": "object",
+                "properties": properties,
+                "$schema": "http://json-schema.org/draft-07/schema#"
+            }
+            
+            self.logger.info(f"Discovered schema for stream '{self.name}': {list(properties.keys())}")
+
+        return self._discovered_schema
 
     def get_records(self, context: dict | None) -> t.Iterable[dict]:
         """Get records from the stream.
@@ -255,8 +258,7 @@ def get_report_data_streams(tap) -> list[ReportDataStream]:
             schedule["ReportScheduleId"],
             schedule["ReportScheduleName"]
         )
-        # Force schema discovery during stream creation
-        _ = stream.schema
+        # Remove the forced schema discovery here since it will happen in discover_streams
         streams.append(stream)
     
     return streams 
