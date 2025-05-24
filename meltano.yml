@@ -19,29 +19,55 @@ plugins:
     - stream-maps
 
     # TODO: Declare settings and their types here:
+    settings_group_validation:
+    - [api_login, api_password, advertiser_ids, report_schedule_ids]
     settings:
-    - name: username
-      label: Username
-      description: The username to use for authentication
+    - name: api_login
+      kind: string
+      label: API Login
+      description: The Trade Desk API login email
+      required: true
 
-    - name: password
-      kind: password
-      label: Password
-      description: The password to use for authentication
+    - name: api_password
+      kind: string
+      label: API Password
+      description: The Trade Desk API password
       sensitive: true
+      required: true
+
+    - name: advertiser_ids
+      kind: string
+      label: Advertiser IDs
+      description: Comma-separated list of advertiser IDs to replicate
+      required: true
+
+    - name: report_schedule_ids
+      kind: string
+      label: Report Schedule IDs
+      description: Optional comma-separated list of report schedule IDs to filter
+        by
+      required: false
 
     - name: start_date
       kind: date_iso8601
       label: Start Date
       description: Initial date to start extracting data from
+      required: false
 
-    # TODO: Declare required settings here:
-    settings_group_validation:
-    - [username, password]
+    - name: api_url
+      kind: string
+      label: API URL
+      description: The Trade Desk API base URL
+      default: https://api.thetradedesk.com/v3
 
     # TODO: Declare default configuration values here:
     config:
-      start_date: '2010-01-01T00:00:00Z'
+      start_date: '2024-01-01T00:00:00Z'
+      api_url: https://api.thetradedesk.com/v3
+      api_login: your-login-email-address@address.com
+      advertiser_ids:
+      report_schedule_ids:
+
 
   loaders:
   - name: target-jsonl
