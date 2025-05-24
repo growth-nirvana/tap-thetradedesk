@@ -149,11 +149,21 @@ class ReportDataStream(TheTradeDeskStream):
         Yields:
             One item per (possibly processed) record in the API.
         """
+        # Get the state for this stream
+        state = self.get_context_state(context)
+        processed_executions = set(state.get("processed_executions", []))
+
         # Get all report executions for this schedule
         executions_stream = ReportExecutionsStream(self._tap)
         for execution in executions_stream.get_records(context):
             if (execution["ReportExecutionState"] != "Complete" or 
                 execution["ReportScheduleId"] != self.report_schedule_id):
+                continue
+
+            # Skip if we've already processed this execution
+            execution_id = execution["ReportExecutionId"]
+            if execution_id in processed_executions:
+                self.logger.info(f"Skipping already processed execution {execution_id} for stream '{self.name}'")
                 continue
 
             # Get the download URL
@@ -170,7 +180,7 @@ class ReportDataStream(TheTradeDeskStream):
                 ) as response:
                     if response.status_code != 200:
                         self.logger.warning(
-                            f"Failed to download report {execution['ReportExecutionId']}: "
+                            f"Failed to download report {execution_id}: "
                             f"{response.status_code} {response.text}"
                         )
                         continue
@@ -186,7 +196,7 @@ class ReportDataStream(TheTradeDeskStream):
                         processed_row = self._process_row(row)
                         
                         record = {
-                            "ReportExecutionId": execution["ReportExecutionId"],
+                            "ReportExecutionId": execution_id,
                             "ReportScheduleId": execution["ReportScheduleId"],
                             "ReportScheduleName": execution["ReportScheduleName"],
                             "LastStateChangeUTC": execution["LastStateChangeUTC"],
@@ -194,6 +204,11 @@ class ReportDataStream(TheTradeDeskStream):
                             **processed_row
                         }
                         yield record
+
+            # Add this execution to the processed set
+            processed_executions.add(execution_id)
+            state["processed_executions"] = list(processed_executions)
+            self.logger.info(f"Added execution {execution_id} to processed executions for stream '{self.name}'")
 
     def _process_row(self, row: dict) -> dict:
         """Process a row from the CSV file.
