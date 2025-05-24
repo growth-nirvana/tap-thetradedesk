@@ -1,0 +1,298 @@
+"""Stream type classes for tap-thetradedesk."""
+
+from __future__ import annotations
+
+import typing as t
+from importlib import resources
+from datetime import datetime
+import json
+import csv
+import io
+import requests
+import inflection
+import re
+
+from singer_sdk import typing as th  # JSON Schema typing helpers
+
+from tap_thetradedesk.client import TheTradeDeskStream
+
+# TODO: Delete this is if not using json files for schema definition
+SCHEMAS_DIR = resources.files(__package__) / "schemas"
+# TODO: - Override `UsersStream` and `GroupsStream` with your own stream definition.
+#       - Copy-paste as many times as needed to create multiple stream types.
+
+
+class UsersStream(TheTradeDeskStream):
+    """Define custom stream."""
+
+    name = "users"
+    path = "/users"
+    primary_keys: t.ClassVar[list[str]] = ["id"]
+    replication_key = None
+    # Optionally, you may also use `schema_filepath` in place of `schema`:
+    # schema_filepath = SCHEMAS_DIR / "users.json"  # noqa: ERA001
+    schema = th.PropertiesList(
+        th.Property("name", th.StringType),
+        th.Property(
+            "id",
+            th.StringType,
+            description="The user's system ID",
+        ),
+        th.Property(
+            "age",
+            th.IntegerType,
+            description="The user's age in years",
+        ),
+        th.Property(
+            "email",
+            th.StringType,
+            description="The user's email address",
+        ),
+        th.Property("street", th.StringType),
+        th.Property("city", th.StringType),
+        th.Property(
+            "state",
+            th.StringType,
+            description="State name in ISO 3166-2 format",
+        ),
+        th.Property("zip", th.StringType),
+    ).to_dict()
+
+
+class GroupsStream(TheTradeDeskStream):
+    """Define custom stream."""
+
+    name = "groups"
+    path = "/groups"
+    primary_keys: t.ClassVar[list[str]] = ["id"]
+    replication_key = "modified"
+    schema = th.PropertiesList(
+        th.Property("name", th.StringType),
+        th.Property("id", th.StringType),
+        th.Property("modified", th.DateTimeType),
+    ).to_dict()
+
+
+class ReportSchedulesStream(TheTradeDeskStream):
+    """Report Schedules stream."""
+
+    name = "report_schedules"
+    path = "/myreports/reportschedule/query"
+    primary_keys: t.ClassVar[list[str]] = ["ReportScheduleId"]
+    replication_key = None
+    schema = th.PropertiesList(
+        th.Property("ReportScheduleId", th.IntegerType),
+        th.Property("ReportScheduleName", th.StringType),
+        th.Property("ReportStartDateInclusive", th.StringType),
+        th.Property("ReportEndDateExclusive", th.StringType),
+        th.Property("ReportScheduleStatus", th.StringType),
+        th.Property("ReportFileFormat", th.StringType),
+        th.Property("ReportScheduleType", th.StringType),
+        th.Property("ReportScheduleFrequency", th.StringType),
+        th.Property("ReportScheduleTimeZone", th.StringType),
+        th.Property("ReportScheduleTime", th.StringType),
+        th.Property("ReportScheduleDays", th.ArrayType(th.StringType)),
+        th.Property("ReportScheduleMonths", th.ArrayType(th.StringType)),
+        th.Property("ReportScheduleDayOfMonth", th.IntegerType),
+        th.Property("ReportScheduleDayOfWeek", th.IntegerType),
+        th.Property("ReportScheduleHour", th.IntegerType),
+        th.Property("ReportScheduleMinute", th.IntegerType),
+    ).to_dict()
+
+    def get_url_params(
+        self,
+        context: dict | None,
+        next_page_token: t.Any | None,
+    ) -> dict[str, t.Any]:
+        """Get URL query parameters."""
+        params = {
+            "PageSize": 100,
+            "PageStartIndex": next_page_token or 0,
+        }
+        return params
+
+    def get_next_page_token(
+        self,
+        response: requests.Response,
+        previous_token: t.Any | None,
+    ) -> t.Any | None:
+        """Get next page token."""
+        data = response.json()
+        results = data.get("Result", [])
+        result_count = data.get("ResultCount", len(results))
+        total_filtered_count = data.get("TotalFilteredCount", None)
+        
+        if not results or (total_filtered_count is not None and len(results) >= total_filtered_count):
+            return None
+            
+        return (previous_token or 0) + result_count
+
+
+class ReportExecutionsStream(TheTradeDeskStream):
+    """Report Executions stream."""
+
+    name = "report_executions"
+    path = "/myreports/reportexecution/query/advertisers"
+    primary_keys: t.ClassVar[list[str]] = ["ReportExecutionId"]
+    replication_key = "ReportExecutionDateUTC"
+    schema = th.PropertiesList(
+        th.Property("ReportExecutionId", th.IntegerType),
+        th.Property("ReportScheduleId", th.IntegerType),
+        th.Property("ReportScheduleName", th.StringType),
+        th.Property("ReportExecutionState", th.StringType),
+        th.Property("ReportExecutionDateUTC", th.DateTimeType),
+        th.Property("ReportDeliveries", th.ArrayType(
+            th.ObjectType(
+                th.Property("DownloadURL", th.StringType),
+                th.Property("DownloadURLExpirationUTC", th.DateTimeType),
+            )
+        )),
+    ).to_dict()
+
+    def get_url_params(
+        self,
+        context: dict | None,
+        next_page_token: t.Any | None,
+    ) -> dict[str, t.Any]:
+        """Get URL query parameters."""
+        params = {
+            "AdvertiserIds": self.config["advertiser_ids"],
+            "PageSize": 100,
+            "PageStartIndex": next_page_token or 0,
+        }
+        if self.config.get("report_schedule_ids"):
+            params["ReportScheduleIds"] = self.config["report_schedule_ids"]
+        return params
+
+    def get_next_page_token(
+        self,
+        response: requests.Response,
+        previous_token: t.Any | None,
+    ) -> t.Any | None:
+        """Get next page token."""
+        data = response.json()
+        results = data.get("Result", [])
+        result_count = data.get("ResultCount", len(results))
+        total_filtered_count = data.get("TotalFilteredCount", None)
+        
+        if not results or (total_filtered_count is not None and len(results) >= total_filtered_count):
+            return None
+            
+        return (previous_token or 0) + result_count
+
+    def post_process(
+        self,
+        row: dict,
+        context: dict | None = None,
+    ) -> dict | None:
+        """Post-process a record."""
+        # Convert string dates to datetime objects
+        if "ReportExecutionDateUTC" in row:
+            row["ReportExecutionDateUTC"] = datetime.fromisoformat(row["ReportExecutionDateUTC"].replace("Z", "+00:00"))
+        
+        # Process deliveries
+        if "ReportDeliveries" in row:
+            for delivery in row["ReportDeliveries"]:
+                if "DownloadURLExpirationUTC" in delivery:
+                    delivery["DownloadURLExpirationUTC"] = datetime.fromisoformat(
+                        delivery["DownloadURLExpirationUTC"].replace("Z", "+00:00")
+                    )
+        
+        return row
+
+
+class ReportDataStream(TheTradeDeskStream):
+    """Report Data stream that downloads and parses CSV reports."""
+
+    name = "report_data"
+    path = None  # This stream doesn't use a direct API endpoint
+    primary_keys: t.ClassVar[list[str]] = ["ReportExecutionId", "RowNumber"]
+    replication_key = "ReportExecutionDateUTC"
+    
+    # Schema will be dynamically generated based on the CSV headers
+    schema = th.PropertiesList(
+        th.Property("ReportExecutionId", th.IntegerType),
+        th.Property("ReportScheduleId", th.IntegerType),
+        th.Property("ReportScheduleName", th.StringType),
+        th.Property("ReportExecutionDateUTC", th.DateTimeType),
+        th.Property("RowNumber", th.IntegerType),
+        # Additional fields will be added dynamically based on CSV headers
+    ).to_dict()
+
+    def clean_report_name(self, name: str) -> str:
+        """Clean the report name by removing special characters and normalizing spaces."""
+        # Replace special characters with spaces
+        cleaned = re.sub(r'[|]', ' ', name)
+        # Remove all spaces
+        cleaned = re.sub(r'\s+', '', cleaned)
+        return cleaned.strip()
+
+    def get_records(self, context: dict | None) -> t.Iterable[dict]:
+        """Get records from the stream.
+
+        Args:
+            context: Stream partition or context dictionary.
+
+        Yields:
+            One item per (possibly processed) record in the API.
+        """
+        # Get all report executions
+        executions_stream = ReportExecutionsStream(self._tap)
+        for execution in executions_stream.get_records(context):
+            if execution["ReportExecutionState"] != "Complete":
+                continue
+
+            # Get the download URL
+            for delivery in execution.get("ReportDeliveries", []):
+                download_url = delivery.get("DownloadURL")
+                if not download_url:
+                    continue
+
+                # Download the report
+                response = requests.get(
+                    download_url,
+                    headers=self.authenticator.auth_headers
+                )
+                if response.status_code != 200:
+                    self.logger.warning(
+                        f"Failed to download report {execution['ReportExecutionId']}: "
+                        f"{response.status_code} {response.text}"
+                    )
+                    continue
+
+                # Parse the CSV
+                csv_data = response.text
+                csv_reader = csv.DictReader(io.StringIO(csv_data))
+                
+                # Update schema if needed
+                if not hasattr(self, '_schema_updated'):
+                    self._update_schema(csv_reader.fieldnames)
+                    self._schema_updated = True
+
+                # Yield each row with metadata
+                for row_num, row in enumerate(csv_reader, 1):
+                    record = {
+                        "ReportExecutionId": execution["ReportExecutionId"],
+                        "ReportScheduleId": execution["ReportScheduleId"],
+                        "ReportScheduleName": execution["ReportScheduleName"],
+                        "ReportExecutionDateUTC": execution["ReportExecutionDateUTC"],
+                        "RowNumber": row_num,
+                        **row
+                    }
+                    yield record
+
+    def _update_schema(self, fieldnames: list[str]) -> None:
+        """Update the schema based on CSV headers.
+
+        Args:
+            fieldnames: List of field names from the CSV header.
+        """
+        properties = self.schema["properties"].copy()
+        
+        # Add each CSV column to the schema
+        for field in fieldnames:
+            if field not in properties:
+                # Default to string type for all fields
+                properties[field] = th.Property(field, th.StringType).to_dict()
+        
+        self.schema["properties"] = properties
