@@ -34,16 +34,16 @@ class TapTheTradeDesk(Tap):
         ),
         th.Property(
             "advertiser_ids",
-            th.ArrayType(th.StringType(nullable=False), nullable=False),
+            th.StringType(nullable=False),
             required=True,
             title="Advertiser IDs",
-            description="List of advertiser IDs to replicate",
+            description="Comma-separated list of advertiser IDs to replicate",
         ),
         th.Property(
             "report_schedule_ids",
-            th.ArrayType(th.StringType(nullable=False), nullable=True),
+            th.StringType(nullable=True),
             title="Report Schedule IDs",
-            description="Optional list of report schedule IDs to filter by",
+            description="Optional comma-separated list of report schedule IDs to filter by",
         ),
         th.Property(
             "start_date",

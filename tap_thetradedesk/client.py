@@ -42,11 +42,21 @@ class TheTradeDeskAuthenticator(APIAuthenticatorBase):
             api_login: The Trade Desk API login email.
             api_password: The Trade Desk API password.
         """
-        super().__init__(stream=stream)
+        self.stream = stream
         self._api_login = api_login
         self._api_password = api_password
         self._token: _AuthToken = None
         self._token_expiry: Optional[datetime] = None
+        self._auth_headers: dict[str, str] = {}
+
+    @property
+    def auth_params(self) -> dict[str, str]:
+        """Return a dictionary of auth parameters to be applied to the URL.
+
+        Returns:
+            An empty dictionary since we use header-based authentication.
+        """
+        return {}
 
     @property
     def auth_headers(self) -> dict[str, str]:
@@ -61,11 +71,21 @@ class TheTradeDeskAuthenticator(APIAuthenticatorBase):
             self._token = self._get_new_token()
             # Set token expiry to 1 hour from now (TTD tokens typically last 1 hour)
             self._token_expiry = datetime.utcnow() + timedelta(hours=1)
+            self._auth_headers = {
+                "Content-Type": "application/json",
+                "TTD-Auth": self._token,
+            }
 
-        return {
-            "Content-Type": "application/json",
-            "TTD-Auth": self._token,
-        }
+        return self._auth_headers
+
+    @auth_headers.setter
+    def auth_headers(self, value: dict[str, str]) -> None:
+        """Set the auth headers.
+
+        Args:
+            value: The new auth headers dictionary.
+        """
+        self._auth_headers = value
 
     def _get_new_token(self) -> str:
         """Get a new token from The Trade Desk API.
