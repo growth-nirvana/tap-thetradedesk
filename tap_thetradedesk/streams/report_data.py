@@ -21,7 +21,7 @@ class ReportDataStream(TheTradeDeskStream):
     replication_key = "LastStateChangeUTC"
     
     # Base schema with required fields
-    schema = th.PropertiesList(
+    _base_schema = th.PropertiesList(
         th.Property("ReportExecutionId", th.IntegerType),
         th.Property("ReportScheduleId", th.IntegerType),
         th.Property("ReportScheduleName", th.StringType),
@@ -37,12 +37,14 @@ class ReportDataStream(TheTradeDeskStream):
             report_schedule_id: The ID of the report schedule.
             report_schedule_name: The name of the report schedule.
         """
+        # Initialize instance variables before parent class
         self.report_schedule_id = report_schedule_id
         self.report_schedule_name = report_schedule_name
         self.name = f"report_data_{self.clean_stream_name(report_schedule_name)}"
-        super().__init__(tap)
-        self._discovered_schema = None
         self._csv_headers = None
+        
+        # Initialize parent class last
+        super().__init__(tap)
 
     def _discover_csv_headers(self) -> list[str]:
         """Discover the CSV headers for this stream.
@@ -88,43 +90,52 @@ class ReportDataStream(TheTradeDeskStream):
 
         return self._csv_headers or []
 
-    def get_schema(self) -> dict:
+    @property
+    def schema(self) -> dict:
         """Get the schema for this stream.
 
         Returns:
             The schema for this stream.
         """
-        if self._discovered_schema is None:
-            # Get CSV headers
-            csv_headers = self._discover_csv_headers()
+        # Get CSV headers
+        csv_headers = self._discover_csv_headers()
+        
+        # Create a new schema with all fields
+        properties = {}
+        
+        # Add base fields
+        for field, prop in self._base_schema["properties"].items():
+            # Get the actual type from the property
+            prop_type = prop["type"]
+            if isinstance(prop_type, list):
+                # If it's already a list, use it
+                type_list = prop_type
+            else:
+                # Otherwise, create a list with null and the type
+                type_list = ["null", prop_type]
             
-            # Create a new schema with all fields
-            properties = {}
-            
-            # Add base fields
-            for field, prop in self.schema["properties"].items():
-                properties[field] = {
-                    "type": ["null", prop["type"]],
-                    "description": f"Base field: {field}"
-                }
-            
-            # Add CSV fields
-            for field in csv_headers:
-                if field not in properties:
-                    properties[field] = {
-                        "type": ["null", "string"],
-                        "description": f"Field from CSV: {field}"
-                    }
-            
-            self._discovered_schema = {
-                "type": "object",
-                "properties": properties,
-                "additionalProperties": False
+            properties[field] = {
+                "type": type_list,
+                "description": f"Base field: {field}"
             }
-            
-            self.logger.info(f"Discovered schema for stream '{self.name}': {list(properties.keys())}")
-
-        return self._discovered_schema or self.schema
+        
+        # Add CSV fields
+        for field in csv_headers:
+            if field not in properties:
+                properties[field] = {
+                    "type": ["null", "string"],
+                    "description": f"Field from CSV: {field}"
+                }
+        
+        # Create the full schema
+        schema = {
+            "type": "object",
+            "properties": properties,
+            "$schema": "http://json-schema.org/draft-07/schema#"
+        }
+        
+        self.logger.info(f"Discovered schema for stream '{self.name}': {list(properties.keys())}")
+        return schema
 
     def get_records(self, context: dict | None) -> t.Iterable[dict]:
         """Get records from the stream.
@@ -182,53 +193,28 @@ class ReportDataStream(TheTradeDeskStream):
                         yield record
 
     def _process_row(self, row: dict) -> dict:
-        """Process a row of data, converting dates and handling special cases.
+        """Process a row from the CSV file.
 
         Args:
-            row: The raw row data from the CSV.
+            row: The row to process.
 
         Returns:
-            Processed row data.
+            The processed row.
         """
         processed = {}
         for key, value in row.items():
-            if not value:  # Skip empty values
-                continue
-                
-            # Try to detect and convert dates
-            if self._looks_like_date(value):
+            # Convert date fields to ISO format
+            if key.lower().endswith("date") and value:
                 try:
-                    # Try different date formats
-                    for fmt in ['%m/%d/%Y', '%Y-%m-%d', '%d/%m/%Y']:
-                        try:
-                            date_obj = datetime.strptime(value, fmt)
-                            processed[key] = date_obj.isoformat()
-                            break
-                        except ValueError:
-                            continue
-                except Exception:
+                    # Try to parse the date and convert to ISO format
+                    date = datetime.strptime(value, "%Y-%m-%d")
+                    processed[key] = date.isoformat()
+                except ValueError:
+                    # If parsing fails, keep the original value
                     processed[key] = value
             else:
                 processed[key] = value
-                
         return processed
-
-    def _looks_like_date(self, value: str) -> bool:
-        """Check if a string value looks like a date.
-
-        Args:
-            value: The string value to check.
-
-        Returns:
-            True if the value looks like a date, False otherwise.
-        """
-        # Common date patterns
-        date_patterns = [
-            r'^\d{1,2}/\d{1,2}/\d{4}$',  # MM/DD/YYYY or DD/MM/YYYY
-            r'^\d{4}-\d{2}-\d{2}$',      # YYYY-MM-DD
-        ]
-        
-        return any(re.match(pattern, value) for pattern in date_patterns)
 
     @staticmethod
     def clean_stream_name(name: str) -> str:
@@ -270,7 +256,7 @@ def get_report_data_streams(tap) -> list[ReportDataStream]:
             schedule["ReportScheduleName"]
         )
         # Force schema discovery during stream creation
-        stream.get_schema()
+        _ = stream.schema
         streams.append(stream)
     
     return streams 

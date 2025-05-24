@@ -76,7 +76,7 @@ class TapTheTradeDesk(Tap):
 
         # ✅ Force eager schema discovery so dynamic fields are registered in the catalog
         for stream in report_streams:
-            _ = stream.get_schema()
+            _ = stream.schema
 
         return base_streams + report_streams
 
