@@ -1,7 +1,7 @@
 [project]
 name = "tap-thetradedesk"
-version = "0.0.1"
-description = "Singer tap for TheTradeDesk, built with the Meltano Singer SDK."
+version = "0.1.0"
+description = "Singer tap for The Trade Desk entities (Fivetran's tables), built with the Meltano Singer SDK."
 readme = "README.md"
 authors = [{ name = "Jesse Ocon", email = "jesse.ocon@growthnirvana.com" }]
 keywords = [
@@ -12,7 +12,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -20,15 +19,12 @@ classifiers = [
 ]
 license = "Apache-2.0"
 license-files = [ "LICENSE" ]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
-    "singer-sdk~=0.46.3",
+    "singer-sdk~=0.52.4",
     "requests~=2.32.3",
-]
-
-[project.optional-dependencies]
-s3 = [
-    "s3fs~=2025.5.0",
+    "pycountry>=24.6.1",
+    "typing-extensions>=4.5.0; python_version < '3.13'",
 ]
 
 [project.scripts]
@@ -41,7 +37,7 @@ dev = [
 ]
 test = [
     "pytest>=8",
-    "singer-sdk[testing]",
+    "requests-mock>=1.12",
 ]
 
 [tool.pytest.ini_options]
@@ -53,7 +49,7 @@ addopts = [
 warn_unused_configs = true
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py310"
 
 [tool.ruff.lint]
 ignore = [

@@ -1,136 +1,45 @@
 # tap-thetradedesk
 
-`tap-thetradedesk` is a Singer tap for TheTradeDesk.
+Singer tap for The Trade Desk's entities, built with the Meltano Singer SDK. It writes Fivetran's
+The Trade Desk entity tables with the same names and columns, for every partner the sign-in
+reaches, plus a `partner_id` column on each table (`partner` keys on `id`).
 
-Built with the [Meltano Tap SDK](https://sdk.meltano.com) for Singer Taps.
+Report data (MyReports downloads) is not read: only the report schedules, executions and template
+headers, as Fivetran's tables. Download links are never loaded.
 
-<!--
+## Tables
 
-Developer TODO: Update the below as needed to correctly describe the install procedure. For instance, if you do not have a PyPI repo, or if you want users to directly install from your git repo, you can modify this step as appropriate.
+| Table | From |
+| --- | --- |
+| partner, partner_associated_bid_list | `POST /partner/query` |
+| advertiser, advertiser_category, category_mapping, advertiser_custom_label, advertiser_keyword, advertiser_assigned_brand, advertiser_candidate_profile, advertiser_default_bid_list, advertiser_associated_bid_list | `POST /advertiser/query/partner` |
+| campaign, campaign_flight, campaign_conversion_reporting_column, campaign_default_bid_list, campaign_associated_bid_list | `POST /campaign/query/advertiser` |
+| ad_group | `POST /adgroup/query/advertiser` |
+| creative | `POST /creative/query/advertiser` |
+| bid_list, bid_list_dimension | `GET /bidlist/{id}` for every bid list the partner, its advertisers and campaigns name |
+| report_template_header | `POST /myreports/reporttemplateheader/query` |
+| report_schedule | `POST /myreports/reportschedule/query` |
+| report_execution | `POST /myreports/reportexecution/query/partners` |
 
-## Installation
+Archived entities are included (`Availabilities: [Available, Archived]`). Fields The Trade Desk no
+longer returns (for example advertisers' `IndustryCategoryId`) load as null.
 
-Install from PyPI:
+Each entity is read once per partner and only when a selected table needs it; per-advertiser reads
+run side by side (`max_workers`, default 8). 429 and 5xx answers are retried (Retry-After, else
+backoff); a call that still fails fails the run. At the end the tap logs one `TTD calls:` line:
+calls by endpoint and status, retries, and each partner's read times.
 
-```bash
-pipx install tap-thetradedesk
-```
+## Config
 
-Install from GitHub:
+| Setting | |
+| --- | --- |
+| `api_token` | A Trade Desk API token (sent as `TTD-Auth`). Or: |
+| `api_login`, `api_password` | An API login and password (`POST /v3/authentication`). |
+| `partner_ids` | Partners to read. Default: every partner the sign-in reaches. |
+| `max_workers` | Advertiser reads side by side (default 8). |
 
-```bash
-pipx install git+https://github.com/ORG_NAME/tap-thetradedesk.git@main
-```
-
--->
-
-## Configuration
-
-### Accepted Config Options
-
-<!--
-Developer TODO: Provide a list of config options accepted by the tap.
-
-This section can be created by copy-pasting the CLI output from:
-
-```
-tap-thetradedesk --about --format=markdown
-```
--->
-
-A full list of supported settings and capabilities for this
-tap is available by running:
-
-```bash
-tap-thetradedesk --about
-```
-
-### Configure using environment variables
-
-This Singer tap will automatically import any environment variables within the working directory's
-`.env` if the `--config=ENV` is provided, such that config values will be considered if a matching
-environment variable is set either in the terminal context or in the `.env` file.
-
-### Source Authentication and Authorization
-
-<!--
-Developer TODO: If your tap requires special access on the source system, or any special authentication requirements, provide those here.
--->
-
-## Usage
-
-You can easily run `tap-thetradedesk` by itself or in a pipeline using [Meltano](https://meltano.com/).
-
-### Executing the Tap Directly
+## Tests
 
 ```bash
-tap-thetradedesk --version
-tap-thetradedesk --help
-tap-thetradedesk --config CONFIG --discover > ./catalog.json
+uv sync && uv run pytest -q
 ```
-
-## Developer Resources
-
-Follow these instructions to contribute to this project.
-
-### Initialize your Development Environment
-
-Prerequisites:
-
-- Python 3.9+
-- [uv](https://docs.astral.sh/uv/)
-
-```bash
-uv sync
-```
-
-### Create and Run Tests
-
-Create tests within the `tests` subfolder and
-then run:
-
-```bash
-uv run pytest
-```
-
-You can also test the `tap-thetradedesk` CLI interface directly using `uv run`:
-
-```bash
-uv run tap-thetradedesk --help
-```
-
-### Testing with [Meltano](https://www.meltano.com)
-
-_**Note:** This tap will work in any Singer environment and does not require Meltano.
-Examples here are for convenience and to streamline end-to-end orchestration scenarios._
-
-<!--
-Developer TODO:
-Your project comes with a custom `meltano.yml` project file already created. Open the `meltano.yml` and follow any "TODO" items listed in
-the file.
--->
-
-Next, install Meltano (if you haven't already) and any needed plugins:
-
-```bash
-# Install meltano
-pipx install meltano
-# Initialize meltano within this directory
-cd tap-thetradedesk
-meltano install
-```
-
-Now you can test and orchestrate using Meltano:
-
-```bash
-# Test invocation:
-meltano invoke tap-thetradedesk --version
-
-# OR run a test ELT pipeline:
-meltano run tap-thetradedesk target-jsonl
-```
-
-### SDK Dev Guide
-
-See the [dev guide](https://sdk.meltano.com/en/latest/dev_guide.html) for more instructions on how to use the SDK to
-develop your own taps and targets.

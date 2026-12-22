@@ -1,1 +1,1 @@
-"""Tap for TheTradeDesk."""
+"""Tap for The Trade Desk."""
