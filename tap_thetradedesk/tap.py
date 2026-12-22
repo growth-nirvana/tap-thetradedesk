@@ -1,84 +1,98 @@
-"""TheTradeDesk tap class."""
+"""The Trade Desk tap: Fivetran's entity tables (partners, advertisers, campaigns, ad groups,
+creatives, bid lists, MyReports schedules) for every partner the sign-in reaches."""
 
 from __future__ import annotations
 
-from singer_sdk import Tap
-from singer_sdk import typing as th  # JSON schema typing helpers
+import json
+import sys
 
-# TODO: Import your custom stream types here:
-from tap_thetradedesk import streams
+from singer_sdk import Tap
+from singer_sdk import typing as th
+
+from tap_thetradedesk import tables
+from tap_thetradedesk.client import DEFAULT_API_URL, DEFAULT_USER_AGENT, TTDClient
+from tap_thetradedesk.fetch import PartnerReader
+from tap_thetradedesk.streams import EntityStream
+
+if sys.version_info >= (3, 12):
+    from typing import override
+else:
+    from typing_extensions import override
 
 
 class TapTheTradeDesk(Tap):
-    """TheTradeDesk tap class."""
+    """The Trade Desk tap class."""
 
     name = "tap-thetradedesk"
 
-    # TODO: Update this section with the actual config values you expect:
     config_jsonschema = th.PropertiesList(
         th.Property(
-            "api_login",
-            th.StringType(nullable=False),
-            required=True,
-            secret=True,
-            title="API Login",
-            description="The Trade Desk API login email",
-        ),
-        th.Property(
-            "api_password",
-            th.StringType(nullable=False),
-            required=True,
-            secret=True,
-            title="API Password",
-            description="The Trade Desk API password",
-        ),
-        th.Property(
-            "advertiser_ids",
-            th.StringType(nullable=False),
-            required=True,
-            title="Advertiser IDs",
-            description="Comma-separated list of advertiser IDs to replicate",
-        ),
-        th.Property(
-            "report_schedule_ids",
+            "api_token",
             th.StringType(nullable=True),
-            title="Report Schedule IDs",
-            description="Optional comma-separated list of report schedule IDs to filter by",
+            secret=True,
+            title="API token",
+            description="A Trade Desk API token (TTD-Auth). Or give api_login and api_password.",
         ),
+        th.Property("api_login", th.StringType(nullable=True), secret=True, title="API login"),
+        th.Property("api_password", th.StringType(nullable=True), secret=True, title="API password"),
         th.Property(
-            "start_date",
-            th.DateTimeType(nullable=True),
-            description="The earliest record date to sync",
+            "partner_ids",
+            th.ArrayType(th.StringType),
+            description="Partners to read. Default: every partner the sign-in reaches (POST /partner/query).",
         ),
-        th.Property(
-            "api_url",
-            th.StringType(nullable=False),
-            title="API URL",
-            default="https://api.thetradedesk.com/v3",
-            description="The Trade Desk API base URL",
-        ),
+        th.Property("max_workers", th.IntegerType(nullable=True), description="Advertiser reads side by side (default 8)."),
+        th.Property("api_url", th.StringType(nullable=True), default=DEFAULT_API_URL),
+        th.Property("user_agent", th.StringType(nullable=True), default=DEFAULT_USER_AGENT),
     ).to_dict()
 
-    def discover_streams(self) -> list[streams.TheTradeDeskStream]:
-        """Return a list of discovered streams.
+    _client: TTDClient | None = None
+    _readers: list[PartnerReader] | None = None
 
-        Returns:
-            A list of discovered streams.
-        """
-        # Get base streams
-        base_streams = [
-            streams.ReportSchedulesStream(self),
-            streams.ReportExecutionsStream(self),
-        ]
+    def client(self) -> TTDClient:
+        if self._client is None:
+            c = self.config
+            self._client = TTDClient(
+                api_token=c.get("api_token"),
+                login=c.get("api_login"),
+                password=c.get("api_password"),
+                api_url=c.get("api_url") or DEFAULT_API_URL,
+                user_agent=c.get("user_agent") or DEFAULT_USER_AGENT,
+                logger=self.logger,
+            )
+        return self._client
 
-        # Get dynamic report data streams
-        report_streams = streams.get_report_data_streams(self)
+    def readers(self) -> list[PartnerReader]:
+        if self._readers is None:
+            ids = list(self.config.get("partner_ids") or [])
+            if not ids:
+                ids = [p["PartnerId"] for p in self.client().query("/partner/query", {}) if p.get("PartnerId")]
+                self.logger.info("TTD: the sign-in reaches %s partner(s): %s", len(ids), ", ".join(ids))
+            if not ids:
+                msg = "The Trade Desk sign-in reaches no partners"
+                raise RuntimeError(msg)
+            self._readers = [
+                PartnerReader(self.client(), pid, max_workers=int(self.config.get("max_workers") or 8), logger=self.logger)
+                for pid in ids
+            ]
+        return self._readers
 
-        # ✅ Force eager schema discovery so dynamic fields are registered in the catalog
-        for stream in report_streams:
-            _ = stream.schema
+    @override
+    def discover_streams(self) -> list[EntityStream]:
+        return [EntityStream(self, table) for table in tables.STREAMS]
 
-        return base_streams + report_streams
+    @override
+    def sync_all(self) -> None:
+        try:
+            super().sync_all()
+        finally:
+            # One line a run can be read from: every call by endpoint and status, retries, and
+            # each partner's read times.
+            if self._client is not None:
+                summary = {
+                    **self._client.stats.summary(),
+                    "partners": {r.partner_id: r.timings for r in self._readers or []},
+                }
+                self.logger.info("TTD calls: %s", json.dumps(summary, sort_keys=True))
 
 
 if __name__ == "__main__":
